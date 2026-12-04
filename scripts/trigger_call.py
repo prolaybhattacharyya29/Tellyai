@@ -4,9 +4,9 @@ scripts/trigger_call.py
 Fires an outbound Retell AI call for a specific campaign + customer.
 
 Architecture (matches the deployed backend):
-    1. Push agent_system.md VERBATIM to the Retell LLM as general_prompt.
-       Placeholders like {{opening_line}}, {{campaign_rules}}, {{customer_profile}}
-       are kept INTACT so Retell can substitute them per-call.
+    1. Push agent_banking_system.md VERBATIM to the Retell LLM as general_prompt.
+       Placeholders like {{opening_line}}, {{campaign_rules}}, {{customer_profile}},
+       {{response_language}} are kept INTACT so Retell can substitute them per-call.
     2. Fire the call with dynamic variables. Retell interpolates them into
        the template at call time.
 
@@ -14,6 +14,7 @@ This way local and web-UI calls behave identically.
 
 Usage:
     python -m scripts.trigger_call --campaign cross_sell --customer_id XS-10000
+    python -m scripts.trigger_call --campaign cross_sell --customer_id XS-10000 --language hi-en
 """
 
 import argparse
@@ -61,6 +62,38 @@ CAMPAIGN_INTROS = {
 }
 
 
+# UI language value -> language name used in the prompt's {{response_language}}
+# Accepts both language codes (en-US, vi-VN) and display names (English, Vietnamese)
+LANGUAGE_NAMES = {
+    # Codes
+    "en-US": "English",
+    "en-IN": "English",
+    "vi-VN": "Vietnamese",
+    "hi-IN": "Hindi",
+    "bn-IN": "Bengali",
+    "hi-en": "Hinglish (natural Hindi-English code-switching as spoken in urban India)",
+    # Display names
+    "English": "English",
+    "Hindi": "Hindi",
+    "Vietnamese": "Vietnamese",
+    "Bengali": "Bengali",
+    "Hinglish": "Hinglish (natural Hindi-English code-switching as spoken in urban India)",
+}
+
+
+def resolve_response_language(language_code):
+    """Map UI language (code or display name) to the language name for the LLM prompt."""
+    if not language_code:
+        return "English"
+    if language_code in LANGUAGE_NAMES:
+        return LANGUAGE_NAMES[language_code]
+    language_lower = str(language_code).lower()
+    for key, name in LANGUAGE_NAMES.items():
+        if key.lower() == language_lower:
+            return name
+    return "English"
+
+
 def load_campaign_data(campaign):
     csv_path = DATA_DIR / f"{campaign}.csv"
     if not csv_path.exists():
@@ -79,10 +112,10 @@ def load_campaign_prompt(campaign):
 
 
 def load_system_template():
-    """Load agent_system.md VERBATIM - keep {{placeholders}} intact.
-    Campaign content and customer profile are passed as dynamic variables at
-    call time; Retell substitutes the placeholders per-call."""
-    prompt_path = PROJECT_ROOT / "prompts" / "agent_system.md"
+    """Load agent_banking_system.md VERBATIM - keep {{placeholders}} intact.
+    Campaign content, customer profile, and response language are passed as dynamic
+    variables at call time; Retell substitutes the placeholders per-call."""
+    prompt_path = PROJECT_ROOT / "prompts" / "agent_banking_system.md"
     if not prompt_path.exists():
         raise FileNotFoundError(f"Agent system prompt not found: {prompt_path}")
     return prompt_path.read_text(encoding="utf-8")
@@ -97,12 +130,46 @@ def extract_first_name(full_name):
     return parts[-1] if parts else "there"
 
 
-def make_opening_line(campaign, first_name):
-    """Generate the opening line Marissa speaks first. MUST disclose AI identity."""
+def make_opening_line(campaign, first_name, language="en-US"):
+    """Generate the opening line Marissa speaks first. MUST disclose AI identity.
+    The opening is produced in the target language so Marissa opens in-language.
+    """
     intro = CAMPAIGN_INTROS.get(
         campaign,
         "I'm calling from Toki with something I think might interest you."
     )
+
+    lang = (language or "").lower()
+
+    # Hinglish — natural to weave English banking terms with Hindi connectives
+    if "hinglish" in lang or lang == "hi-en":
+        return (
+            f"Hi {first_name}, main Marissa bol rahi hoon, Toki ki taraf se ek AI assistant. "
+            f"{intro} Kya aapke paas baat karne ke liye ek minute hai?"
+        )
+
+    # Pure Hindi
+    if "hindi" in lang or (lang.startswith("hi") and lang != "hi-en"):
+        return (
+            f"Namaste {first_name}, main Marissa hoon, Toki ki taraf se bulaane waali "
+            f"ek AI assistant. Kya aapke paas baat karne ke liye ek minute hai?"
+        )
+
+    # Bengali
+    if "bengali" in lang or lang.startswith("bn"):
+        return (
+            f"Namaskar {first_name}, ami Marissa, Toki-r pokhkho theke phone korchhi "
+            f"ekta AI assistant hisebe. Apnar ki ekta minute kotha bolar jonno ache?"
+        )
+
+    # Vietnamese
+    if "vietnamese" in lang or lang.startswith("vi"):
+        return (
+            f"Xin chào {first_name}, tôi là Marissa, một trợ lý AI đang gọi thay mặt "
+            f"cho Toki. Bạn có một phút để trò chuyện nhanh không?"
+        )
+
+    # Default: English
     return (
         f"Hi {first_name}, this is Marissa, an AI assistant calling on behalf of "
         f"Toki. {intro} Do you have a quick minute to chat?"
@@ -125,6 +192,9 @@ def main():
     parser = argparse.ArgumentParser(description="Trigger a Retell AI outbound call")
     parser.add_argument("--campaign", required=True, choices=CAMPAIGNS)
     parser.add_argument("--customer_id", required=True)
+    parser.add_argument("--language", default="en-US",
+                        help="Language code or name (e.g. en-US, vi-VN, hi-IN, hi-en, bn-IN, "
+                             "English, Vietnamese, Hindi, Hinglish, Bengali)")
     parser.add_argument("--skip-llm-update", action="store_true",
                         help="Skip re-pushing the LLM template (faster for rapid repeat tests)")
     args = parser.parse_args()
@@ -162,10 +232,12 @@ def main():
     campaign_rules = load_campaign_prompt(args.campaign)
     customer_profile = profile_to_text(row)
     first_name = extract_first_name(row.get("name", ""))
-    opening_line = make_opening_line(args.campaign, first_name)
+    opening_line = make_opening_line(args.campaign, first_name, language=args.language)
+    response_language = resolve_response_language(args.language)
 
     print(f"[INFO] First name:   {first_name}")
     print(f"[INFO] Phone:        {row.get('phone', '(missing)')}")
+    print(f"[INFO] Language:     {args.language} -> {response_language}")
 
     # --- Step 3: fire the call ---
     resp = client.call.create_phone_call(
@@ -176,10 +248,13 @@ def main():
             "opening_line": opening_line,
             "customer_profile": customer_profile,
             "campaign_rules": campaign_rules,
+            "response_language": response_language,
         },
         metadata={
             "campaign": args.campaign,
             "customer_id": args.customer_id,
+            "language": args.language,
+            "response_language": response_language,
         },
     )
     print(f"[OK] Call fired: call_id={resp.call_id}")

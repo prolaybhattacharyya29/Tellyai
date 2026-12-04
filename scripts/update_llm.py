@@ -12,7 +12,7 @@ load_dotenv()
 
 RETELL_KEY = os.environ["RETELL_API_KEY"]
 LLM_ID = os.environ["RETELL_LLM_ID"]
-SYSTEM_PROMPT = Path("prompts/agent_system.md").read_text(encoding="utf-8")
+SYSTEM_PROMPT = Path("prompts/agent_banking_system.md").read_text(encoding="utf-8")
 
 print(f"Updating Retell LLM {LLM_ID}...")
 print(f"  prompt size: {len(SYSTEM_PROMPT):,} chars")

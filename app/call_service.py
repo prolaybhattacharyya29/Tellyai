@@ -15,6 +15,7 @@ from app.campaigns import CAMPAIGNS
 load_dotenv()
 log = logging.getLogger("call_service")
 
+
 def load_campaign_rules(filename: str) -> str:
     path = Path("prompts/campaigns") / filename
     if path.exists():
@@ -48,6 +49,40 @@ CAMPAIGN_INTROS = {
 }
 
 
+# UI language value -> language name used in the prompt's {{response_language}}
+# Accepts both language codes (en-US, vi-VN) and display names (English, Vietnamese)
+# in case the UI sends either form.
+LANGUAGE_NAMES = {
+    # Codes
+    "en-US": "English",
+    "en-IN": "English",
+    "vi-VN": "Vietnamese",
+    "hi-IN": "Hindi",
+    "bn-IN": "Bengali",
+    "hi-en": "Hinglish (natural Hindi-English code-switching as spoken in urban India)",
+    # Display names
+    "English": "English",
+    "Hindi": "Hindi",
+    "Vietnamese": "Vietnamese",
+    "Bengali": "Bengali",
+    "Hinglish": "Hinglish (natural Hindi-English code-switching as spoken in urban India)",
+}
+
+
+def resolve_response_language(language) -> str:
+    """Map UI language (code or display name) to the name used in the LLM prompt."""
+    if not language:
+        return "English"
+    if language in LANGUAGE_NAMES:
+        return LANGUAGE_NAMES[language]
+    # Case-insensitive fallback
+    language_lower = str(language).lower()
+    for key, name in LANGUAGE_NAMES.items():
+        if key.lower() == language_lower:
+            return name
+    return "English"
+
+
 def extract_first_name(full_name: str) -> str:
     """For Vietnamese names the given name is the last word."""
     if not full_name or not full_name.strip():
@@ -68,7 +103,7 @@ def get_customer_for_campaign(campaign_csv_name: str) -> dict:
             c["campaign"] = campaign_csv_name
             return c
 
-    # Fallback template todo : need to remove this
+    # Fallback template (todo: remove once customers.csv is always present)
     return {
         "customer_id": "DEMO-001",
         "name": "Nguyễn Văn Hùng",
@@ -86,21 +121,55 @@ def get_customer_for_campaign(campaign_csv_name: str) -> dict:
 
 
 def generate_opening_line(customer: dict, campaign_title: str, language: str = "English") -> str:
-    """Generate a deterministic opening line with AI disclosure and campaign-specific intro."""
+    """Generate a deterministic opening line with AI disclosure in the target language.
+
+    Marissa continues in the same language from her second turn onward, guided by the
+    LANGUAGE BEHAVIOR section of the system prompt with {{response_language}} set
+    accordingly. Campaign-specific intros are in English; for pure-language openings
+    (Hindi, Bengali, Vietnamese), we skip the English intro to keep the opening
+    monolingual. For Hinglish, the English intro fits the register naturally.
+    """
     full_name = customer.get("name", "there")
     first_name = extract_first_name(full_name)
     intro = CAMPAIGN_INTROS.get(
         campaign_title,
         "I'm calling from Toki with something I think might interest you.",
     )
-    if "en" in language.lower():
+
+    lang = (language or "").lower()
+
+    # Hinglish — natural to weave English banking terms with Hindi connectives
+    if "hinglish" in lang or lang == "hi-en":
         return (
-            f"Hi {first_name}, this is Marissa, an AI assistant calling on behalf of "
-            f"Toki. {intro} Do you have a quick minute to chat?"
+            f"Hi {first_name}, main Marissa bol rahi hoon, Toki ki taraf se ek AI assistant. "
+            f"{intro} Kya aapke paas baat karne ke liye ek minute hai?"
         )
+
+    # Pure Hindi
+    if "hindi" in lang or (lang.startswith("hi") and lang != "hi-en"):
+        return (
+            f"Namaste {first_name}, main Marissa hoon, Toki ki taraf se bulaane waali "
+            f"ek AI assistant. Kya aapke paas baat karne ke liye ek minute hai?"
+        )
+
+    # Bengali
+    if "bengali" in lang or lang.startswith("bn"):
+        return (
+            f"Namaskar {first_name}, ami Marissa, Toki-r pokhkho theke phone korchhi "
+            f"ekta AI assistant hisebe. Apnar ki ekta minute kotha bolar jonno ache?"
+        )
+
+    # Vietnamese (properly in Vietnamese throughout — no English fallback)
+    if "vietnamese" in lang or lang.startswith("vi"):
+        return (
+            f"Xin chào {first_name}, tôi là Marissa, một trợ lý AI đang gọi thay mặt "
+            f"cho Toki. Bạn có một phút để trò chuyện nhanh không?"
+        )
+
+    # Default: English
     return (
-        f"Xin chào {first_name}, em là Marissa, trợ lý AI gọi từ Toki. "
-        f"Do you have a quick minute to chat?"
+        f"Hi {first_name}, this is Marissa, an AI assistant calling on behalf of "
+        f"Toki. {intro} Do you have a quick minute to chat?"
     )
 
 
@@ -131,6 +200,9 @@ def trigger_call(campaign_key: str, phone: str, language: str = "English") -> di
     opening = generate_opening_line(customer, campaign_title=campaign_info["title"], language=language)
     profile_text = profile_to_text(customer)
     campaign_rules = load_campaign_rules(campaign_info["file"])
+    response_language = resolve_response_language(language)
+
+    log.info("Call language: raw=%r resolved=%r", language, response_language)
 
     body = {
         "from_number": from_number,
@@ -140,11 +212,13 @@ def trigger_call(campaign_key: str, phone: str, language: str = "English") -> di
             "opening_line": opening,
             "customer_profile": profile_text,
             "campaign_rules": campaign_rules,
+            "response_language": response_language,
         },
         "metadata": {
             "customer_id": customer.get("customer_id", "demo"),
             "campaign": campaign_info["csv_name"],
             "language": language,
+            "response_language": response_language,
         },
     }
 
@@ -167,4 +241,5 @@ def trigger_call(campaign_key: str, phone: str, language: str = "English") -> di
         "phone": cleaned_phone,
         "campaign": campaign_info["title"],
         "opening_line": opening,
+        "response_language": response_language,
     }
